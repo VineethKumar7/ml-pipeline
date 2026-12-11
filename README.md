@@ -1,8 +1,18 @@
-# ML Pipeline Bootstrap
+# ml-pipeline: train, track, serve and monitor a model with one template
 
-A reusable MLOps template. Clone, run setup, plug in your model, deploy to production.
+An MLOps starter kit: plug any model into one small Python interface and get experiment tracking (MLflow), a REST API (FastAPI), metrics (Prometheus + Grafana), Docker images, Kubernetes manifests and CI/CD around it. A working Iris classifier is included as the reference model.
 
-## Architecture
+## Problem
+
+Most ML projects stop at a notebook. Getting the same model into a tracked, versioned, monitored service usually means rewriting the glue (config, logging to a tracker, an API, Dockerfiles, deploy files) for every new project. That glue is where reproducibility and "which model is in production?" get lost.
+
+## Approach
+
+- **One interface, everything else generic.** A model only implements `ModelWrapper` (`train`, `predict`, `save`, `load`) in `src/model.py`. The trainer (`src/training/train.py`) and the API (`src/serving/main.py`) only talk to that interface, so swapping sklearn for PyTorch touches one file.
+- **One config file.** `config.yaml` (written by the `python setup.py` wizard, overridable by environment variables in `src/config.py`) tells the trainer and server which model class to load and where MLflow lives.
+- **Tracking by default.** Training logs params, metrics and the model artifact to MLflow (Postgres for metadata, MinIO as S3-style artifact store), so every served model can be traced back to a run.
+- **Observable serving.** FastAPI exposes `/predict`, `/health`, `/model/info` and `/metrics`; Prometheus scrapes request counts and latency, Grafana is pre-provisioned.
+- **Shippable.** Separate Dockerfiles for training and serving, Kustomize overlays for staging and production (HPA 2 to 10 replicas), GitHub Actions for lint, test, image build and deploy.
 
 ```mermaid
 flowchart TB
@@ -37,73 +47,38 @@ flowchart TB
     SERVE --> PROM
 ```
 
+## Results
+
+Measured on 2026-12-11 on a laptop CPU (Python 3.12, scikit-learn RandomForest, 100 trees, max depth 5, seed 42):
+
+| What | Result |
+|------|--------|
+| Iris test accuracy (30 held-out samples, 80/20 split) | **0.933** |
+| Iris train accuracy | 1.000 (small dataset, the gap shows mild overfitting) |
+| Single-request predict latency, in process | ~32 ms with `n_jobs=-1`, ~11 ms with `n_jobs=1` |
+| Test suite (`pytest tests/`) | 15 passed |
+| Most important features | petal width 0.44, petal length 0.43 |
+
+Honest scope: Iris is a toy dataset that proves the plumbing works end to end, not a modelling result. The next step (see TODO) replaces it with a fine-tuned German text classifier on public data.
+
+Reproduce in 3 commands:
+
+```bash
+pip install -r requirements.txt
+cp examples/iris/config.yaml config.yaml
+pytest tests/ -q && make example-iris
+```
+
 ## Installation
 
 ```bash
-# Clone the repository
 git clone https://github.com/VineethKumar7/ml-pipeline.git my-project
 cd my-project
-
-# Run interactive setup
-python setup.py
+python setup.py   # interactive wizard, press Enter to accept defaults
+make up           # MLflow, MinIO, Postgres, Prometheus, Grafana via docker compose
 ```
 
-### Setup Wizard
-
-The setup wizard configures your project. Press **Enter** to accept defaults or type your values:
-
-```
-🚀 ML Pipeline Setup Wizard
-━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-Project Configuration
-─────────────────────
-Project name [ml-pipeline]: sentiment-api
-Version [1.0.0]: 
-Description [ML model deployment pipeline]: Sentiment analysis service
-
-Model Configuration
-───────────────────
-Model name [my-model]: sentiment-classifier
-ML framework (sklearn/pytorch/tensorflow) [sklearn]: pytorch
-Model module path [src.model]: 
-Model class name [ModelWrapper]: 
-
-Training Configuration
-──────────────────────
-Experiment name [default]: sentiment-exp
-Track with MLflow? (y/n) [y]: 
-
-Serving Configuration
-─────────────────────
-API port [8000]: 
-Number of workers [4]: 
-
-Infrastructure
-──────────────
-Start MLflow server? (y/n) [y]: 
-Start MinIO storage? (y/n) [y]: 
-
-Kubernetes (optional)
-─────────────────────
-Configure Kubernetes? (y/n) [n]: y
-Namespace [ml-pipeline]: 
-Min replicas [2]: 
-Max replicas [10]: 
-
-━━━━━━━━━━━━━━━━━━━━━━━━━━━
-
-✅ Configuration saved to config.yaml
-✅ Project structure created
-
-Next steps:
-  1. Implement your model in src/model.py
-  2. Run 'make up' to start infrastructure
-  3. Run 'make train' to train your model
-  4. Run 'make serve' to start the API
-```
-
-### Default Configuration
+The wizard asks for project name, model name, framework (sklearn / pytorch / tensorflow), MLflow on/off, API port, workers and optional Kubernetes settings, then writes `config.yaml`.
 
 | Setting | Default | Description |
 |---------|---------|-------------|
@@ -116,16 +91,11 @@ Next steps:
 | MinIO port | `9000` | S3-compatible storage |
 | K8s replicas | `2-10` | Auto-scaling range |
 
-## Quick Start
+## Quick start
 
 ```bash
-# After setup, start infrastructure
 make up
-
-# Run the included example (Iris classifier)
 make example-iris
-
-# Test the API
 curl -X POST http://localhost:8000/predict \
   -H "Content-Type: application/json" \
   -d '{"features": [5.1, 3.5, 1.4, 0.2]}'
@@ -164,7 +134,7 @@ class ModelWrapper:
 ```bash
 make train     # Train and register model
 make serve     # Run API locally
-make deploy    # Deploy to Kubernetes
+make deploy-staging  # Deploy to Kubernetes (staging)
 ```
 
 ## Project Structure
@@ -220,6 +190,13 @@ flowchart LR
 | `/health` | GET | Health check |
 | `/model/info` | GET | Model version |
 | `/metrics` | GET | Prometheus metrics |
+
+## TODO
+
+- Replace Iris with a fine-tuned small German text classifier on public data, with MLflow runs, a Hugging Face model card and a drift check (planned for weeks 3 to 4).
+- Single-row predictions are ~3x slower with `n_jobs=-1` because joblib starts workers per call; set `n_jobs=1` at inference time in `examples/iris/model.py`.
+- CI installs an unpinned `ruff`; recent ruff versions report ~50 findings (mostly `UP006` typing style). Pin ruff and add a `[tool.ruff]` config in `pyproject.toml`, then fix the findings.
+- Add load-test numbers (requests per second, p95 latency) for the Docker image.
 
 ## License
 
